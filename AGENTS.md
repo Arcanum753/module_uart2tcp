@@ -80,12 +80,17 @@ UART0 (GPIO1/3) не используется и не переназначает
 | GET | `/uart2tcp/ver` | версия модуля (без авторизации) |
 
 Все маршруты, кроме `/ver`, под `checkAuth`. Страница `uart2tcp.html` (пункт меню —
-`web/_menu.html`): терминал xterm.js, статус, настройки UART/TCP, кнопки Save и
-Disconnect client. Ассеты терминала: `web/xterm.min.js`, `web/xterm.min.css`,
-`web/addon-fit.min.js`.
+`web/_menu.html`): терминал xterm.js (текст выровнен влево, как в консоли), статус,
+настройки UART/TCP. Кнопка терминала одна — переключатель **Connect/Disconnect**
+(подпись меняется по состоянию; нажатие во время авто-переподключения его отменяет).
+Ассеты терминала: `web/xterm.min.js`, `web/xterm.min.css`, `web/addon-fit.min.js`.
 
-Состояние формы: скорость — radiobuttons стандартных значений + пункт Custom (поле ввода,
-1..3750000); dataBits/parity/stopBits — `select`; пины, порт и таймаут — числовые поля.
+Состояние формы: скорость — таблица-сетка стандартных значений (4×4) + пункт Custom
+(поле ввода, 1..3750000); формат кадра (dataBits/parity/stopBits) — одной строкой;
+пины RX/TX — одной строкой. Все кнопки страницы используют единый класс `button-prog`.
+
+Утилита для проверки TCP без PuTTY: `tools/tcp_test.ps1` (отправка строки с/без CR/LF
+и чтение потока). Подробная методика стендов — `HIL_TESTING.md`.
 
 ## Конфигурация
 
@@ -151,6 +156,8 @@ module_uart2tcp_terminal.cpp — команда u2t
 module_uart2tcp.ini         — 5 env + секция [registry]
 web/                        — uart2tcp.html, _menu.html, config_uart2tcp.json,
                               xterm.min.js, xterm.min.css, addon-fit.min.js
+tools/tcp_test.ps1          — проверка TCP-сессии без PuTTY (send с/без CR/LF + чтение)
+HIL_TESTING.md              — методика стендов (4 ESP32 + цели) и результаты прогона
 ```
 
 Локальный `common_module` не заводится: хелперы ring-буферов нужны только engine
@@ -191,6 +198,20 @@ web/                        — uart2tcp.html, _menu.html, config_uart2tcp.json,
   подключается по WS и передаёт байты в обе стороны; TCP-клиент (`nc`) получает эхо при
   loopback GPIO16↔GPIO17; второй клиент отклоняется; `u2t kick`/Disconnect client рвут сеанс;
   baud > 3750000 отклоняется (web `400`, терминал — сообщение).
+
+## Проверено на железе (2026-11-26)
+
+Стенд `esp32-uart2tcp` (ESP32-WROOM, мост в сети, `http://192.168.88.116`) + Raspberry Pi Pico
+(`rp2040_dirtos`, UART0 GP0/GP1, 115200 8N1):
+
+- WS-терминал: `uptime: MM:SS` идёт непрерывно; введённые символы появляются на SSD1306 цели
+  (эхо UART, page 2) — оба направления работают.
+- TCP: поток `uptime` читается PuTTY (`Connection type = Raw`); строки, отправленные в TCP,
+  доходят до UART (`TX bytes` растёт ровно на длину отправленного) и видны на дисплее цели.
+- Ввод в PuTTY в режиме **Telnet** не отправляется (копится до Enter) — для проверки
+  использовать Raw или `tools/tcp_test.ps1`. Строка эха на цели очищается по `\r`/`\n`.
+
+Методика остальных стендов (F103, F411, ATmega328P) и диагностика — `HIL_TESTING.md`.
 
 ## Ссылки
 

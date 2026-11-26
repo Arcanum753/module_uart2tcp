@@ -7,10 +7,12 @@
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="xterm.min.css">
     <style>
-        #u2t_terminal { height: 400px; margin: 6px 0; background: #101418; }
+        /* xterm наследует text-align от таблицы — принудительно влево, как в консоли */
+        #u2t_terminal { height: 400px; margin: 6px 0; background: #101418; text-align: left; }
+        #u2t_terminal .xterm { text-align: left; }
         .u2t-toolbar { padding: 6px 0; }
-        .u2t-toolbar button { margin-right: 6px; }
-        .u2t-baud-list label { display: inline-block; margin: 2px 8px 2px 0; white-space: nowrap; }
+        .u2t-toolbar input { margin-right: 8px; }
+        .u2t-inline label { margin-right: 12px; white-space: nowrap; }
     </style>
 </head>
 <body>
@@ -42,9 +44,8 @@
             <tr><th>Терминал / Terminal (WebSocket)</th></tr>
             <tr><td style="padding: 6px;">
                 <div class="u2t-toolbar">
-                    <input type="button" value="Connect" class="button-prog" onclick="connectWs()">
-                    <input type="button" value="Disconnect" onclick="disconnectWs()">
-                    <input type="button" value="Clear" onclick="clearTerm()">
+                    <input type="button" id="btnConn" value="Connect" class="button-prog" onclick="toggleConnect()">
+                    <input type="button" value="Clear" class="button-prog" onclick="clearTerm()">
                     <span id="termStatus" style="margin-left: 8px; font-size: 12px;">disconnected</span>
                 </div>
                 <div id="u2t_terminal"></div>
@@ -80,65 +81,81 @@
                 <td class="label">Скорость (baud)</td>
                 <td style="text-align: left;">
                     <input type="hidden" id="baud" value="115200">
-                    <div class="u2t-baud-list">
-                        <label><input type="radio" name="baudR" value="300" onchange="baudRadioChanged()">300</label>
-                        <label><input type="radio" name="baudR" value="1200" onchange="baudRadioChanged()">1200</label>
-                        <label><input type="radio" name="baudR" value="2400" onchange="baudRadioChanged()">2400</label>
-                        <label><input type="radio" name="baudR" value="4800" onchange="baudRadioChanged()">4800</label>
-                        <label><input type="radio" name="baudR" value="9600" onchange="baudRadioChanged()">9600</label>
-                        <label><input type="radio" name="baudR" value="19200" onchange="baudRadioChanged()">19200</label>
-                        <label><input type="radio" name="baudR" value="38400" onchange="baudRadioChanged()">38400</label>
-                        <label><input type="radio" name="baudR" value="57600" onchange="baudRadioChanged()">57600</label>
-                        <label><input type="radio" name="baudR" value="74880" onchange="baudRadioChanged()">74880</label>
-                        <label><input type="radio" name="baudR" value="115200" onchange="baudRadioChanged()">115200</label>
-                        <label><input type="radio" name="baudR" value="230400" onchange="baudRadioChanged()">230400</label>
-                        <label><input type="radio" name="baudR" value="250000" onchange="baudRadioChanged()">250000</label>
-                        <label><input type="radio" name="baudR" value="500000" onchange="baudRadioChanged()">500000</label>
-                        <label><input type="radio" name="baudR" value="512000" onchange="baudRadioChanged()">512000</label>
-                        <label><input type="radio" name="baudR" value="1000000" onchange="baudRadioChanged()">1000000</label>
-                        <label><input type="radio" name="baudR" value="2000000" onchange="baudRadioChanged()">2000000</label>
-                        <label><input type="radio" name="baudR" value="custom" id="baudR_custom" onchange="baudRadioChanged()">Custom</label>
-                        <input type="number" id="baudCustom" min="1" max="3750000" value="115200" style="width: 110px; display: none;">
-                    </div>
+                    <!-- Таблица в таблице: сетка стандартных скоростей + Custom -->
+                    <table class="global_table_style">
+                        <tr>
+                            <td><label><input type="radio" name="baudR" value="300" onchange="baudRadioChanged()"> 300</label></td>
+                            <td><label><input type="radio" name="baudR" value="1200" onchange="baudRadioChanged()"> 1200</label></td>
+                            <td><label><input type="radio" name="baudR" value="2400" onchange="baudRadioChanged()"> 2400</label></td>
+                            <td><label><input type="radio" name="baudR" value="4800" onchange="baudRadioChanged()"> 4800</label></td>
+                        </tr>
+                        <tr>
+                            <td><label><input type="radio" name="baudR" value="9600" onchange="baudRadioChanged()"> 9600</label></td>
+                            <td><label><input type="radio" name="baudR" value="19200" onchange="baudRadioChanged()"> 19200</label></td>
+                            <td><label><input type="radio" name="baudR" value="38400" onchange="baudRadioChanged()"> 38400</label></td>
+                            <td><label><input type="radio" name="baudR" value="57600" onchange="baudRadioChanged()"> 57600</label></td>
+                        </tr>
+                        <tr>
+                            <td><label><input type="radio" name="baudR" value="74880" onchange="baudRadioChanged()"> 74880</label></td>
+                            <td><label><input type="radio" name="baudR" value="115200" onchange="baudRadioChanged()"> 115200</label></td>
+                            <td><label><input type="radio" name="baudR" value="230400" onchange="baudRadioChanged()"> 230400</label></td>
+                            <td><label><input type="radio" name="baudR" value="250000" onchange="baudRadioChanged()"> 250000</label></td>
+                        </tr>
+                        <tr>
+                            <td><label><input type="radio" name="baudR" value="500000" onchange="baudRadioChanged()"> 500000</label></td>
+                            <td><label><input type="radio" name="baudR" value="512000" onchange="baudRadioChanged()"> 512000</label></td>
+                            <td><label><input type="radio" name="baudR" value="1000000" onchange="baudRadioChanged()"> 1000000</label></td>
+                            <td><label><input type="radio" name="baudR" value="2000000" onchange="baudRadioChanged()"> 2000000</label></td>
+                        </tr>
+                        <tr>
+                            <td colspan="4">
+                                <label><input type="radio" name="baudR" value="custom" id="baudR_custom" onchange="baudRadioChanged()"> Custom:</label>
+                                <input type="number" id="baudCustom" min="1" max="3750000" value="115200" style="width: 110px; display: none;">
+                            </td>
+                        </tr>
+                    </table>
                 </td>
             </tr>
             <tr>
-                <td class="label">Data bits</td>
-                <td>
-                    <select id="dataBits">
-                        <option value="5">5</option>
-                        <option value="6">6</option>
-                        <option value="7">7</option>
-                        <option value="8">8</option>
-                    </select>
+                <td class="label">Формат кадра</td>
+                <td style="text-align: left;">
+                    <span class="u2t-inline">
+                        <label>Data bits
+                            <select id="dataBits">
+                                <option value="5">5</option>
+                                <option value="6">6</option>
+                                <option value="7">7</option>
+                                <option value="8">8</option>
+                            </select>
+                        </label>
+                        <label>Parity
+                            <select id="parity">
+                                <option value="0">none</option>
+                                <option value="1">even</option>
+                                <option value="2">odd</option>
+                            </select>
+                        </label>
+                        <label>Stop bits
+                            <select id="stopBits">
+                                <option value="1">1</option>
+                                <option value="2">2</option>
+                            </select>
+                        </label>
+                    </span>
                 </td>
             </tr>
             <tr>
-                <td class="label">Parity</td>
-                <td>
-                    <select id="parity">
-                        <option value="0">none</option>
-                        <option value="1">even</option>
-                        <option value="2">odd</option>
-                    </select>
+                <td class="label">Пины UART2</td>
+                <td style="text-align: left;">
+                    <span class="u2t-inline">
+                        <label>RX (внешний TX →)
+                            <input type="number" id="rxPin" min="0" max="39" value="16" style="width: 70px;">
+                        </label>
+                        <label>TX (→ внешний RX)
+                            <input type="number" id="txPin" min="0" max="39" value="17" style="width: 70px;">
+                        </label>
+                    </span>
                 </td>
-            </tr>
-            <tr>
-                <td class="label">Stop bits</td>
-                <td>
-                    <select id="stopBits">
-                        <option value="1">1</option>
-                        <option value="2">2</option>
-                    </select>
-                </td>
-            </tr>
-            <tr>
-                <td class="label">RX pin (внешний TX → сюда)</td>
-                <td><input type="number" id="rxPin" min="0" max="39" value="16" style="width: 80px;"></td>
-            </tr>
-            <tr>
-                <td class="label">TX pin (сюда → внешний RX)</td>
-                <td><input type="number" id="txPin" min="0" max="39" value="17" style="width: 80px;"></td>
             </tr>
         </table>
     </div>
@@ -161,7 +178,7 @@
             </tr>
             <tr><td colspan="2" style="text-align: center; padding: 8px;">
                 <input type="button" value="Save" class="button-prog" onclick="saveConfig()">
-                <input type="button" value="Disconnect client" onclick="kickClient()">
+                <input type="button" value="Disconnect client" class="button-prog" onclick="kickClient()">
                 <span id="saveStatus" style="margin-left: 8px; font-size: 12px;"></span>
             </td></tr>
         </table>
@@ -178,10 +195,22 @@
     <script src="xterm.min.js"></script>
     <script src="addon-fit.min.js"></script>
     <script>
-        let term = null, fitAddon = null, ws = null, reconnectTimer = null, wantConnect = false;
+        let term = null, fitAddon = null, ws = null, reconnectTimer = null;
+        let wantConnect = false, connGen = 0;
 
         function setTermStatus(text) {
             document.getElementById('termStatus').innerText = text;
+        }
+
+        // Одна кнопка Connect/Disconnect: подпись отражает состояние.
+        function setConnButton(connected) {
+            const b = document.getElementById('btnConn');
+            if (b) b.value = connected ? 'Disconnect' : 'Connect';
+        }
+
+        function toggleConnect() {
+            if (wantConnect || ws) disconnectWs();
+            else connectWs();
         }
 
         // ---------------- терминал xterm.js ----------------
@@ -221,27 +250,37 @@
 
         async function connectWs() {
             if (!term) return;
+            const myGen = ++connGen;
             wantConnect = true;
+            setConnButton(true);
             if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
             setTermStatus('requesting token...');
             let token;
             try {
                 const r = await fetch('/uart2tcp/wstoken');
+                if (myGen !== connGen || !wantConnect) return;
                 if (!r.ok) {
                     setTermStatus('token error: HTTP ' + r.status);
                     wantConnect = false;
+                    setConnButton(false);
                     return;
                 }
                 token = (await r.text()).trim();
             } catch (e) {
+                if (myGen !== connGen) return;
                 setTermStatus('token fetch failed');
                 wantConnect = false;
+                setConnButton(false);
                 return;
             }
+            if (myGen !== connGen || !wantConnect) return;
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             ws = new WebSocket(proto + '//' + location.host + '/uart2tcp/ws?token=' + encodeURIComponent(token));
             ws.binaryType = 'arraybuffer';
-            ws.onopen = function() { setTermStatus('connected'); };
+            ws.onopen = function() {
+                setTermStatus('connected');
+                setConnButton(true);
+            };
             ws.onmessage = function(evt) {
                 // Только бинарные кадры (прозрачный режим).
                 if (evt.data instanceof ArrayBuffer) term.write(new Uint8Array(evt.data));
@@ -253,19 +292,26 @@
                 else if (evt.code === 4001) why = ' (kicked)';
                 else if (evt.code === 4002) why = ' (idle timeout)';
                 else if (evt.code === 4003) why = ' (bridge reconfigured/stopped)';
-                setTermStatus('disconnected' + why);
                 // Авто-переподключение с паузой 3 с, кроме busy/kick/reconfig.
-                if (wantConnect && evt.code !== 4000 && evt.code !== 4001 && evt.code !== 4003) {
+                const retry = wantConnect && evt.code !== 4000 && evt.code !== 4001 && evt.code !== 4003;
+                setTermStatus('disconnected' + why + (retry ? ', reconnecting in 3 s' : ''));
+                if (retry) {
+                    setConnButton(true);   // клик по кнопке отменит переподключение
                     reconnectTimer = setTimeout(connectWs, 3000);
+                } else {
+                    wantConnect = false;
+                    setConnButton(false);
                 }
             };
             ws.onerror = function() { };
         }
 
         function disconnectWs() {
+            connGen++;                 // отменить незавершённое подключение
             wantConnect = false;
             if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
             if (ws) ws.close();
+            setConnButton(false);
             setTermStatus('disconnected');
         }
 
