@@ -1,0 +1,203 @@
+# module_uart2tcp — мост UART2 ↔ TCP / WebSocket-терминал
+
+> **Опциональный модуль.** Подключается через `src_filter` (define-флаг `MODULE_UART2TCP`
+> выводится из `src_filter` автоматически, в `build_flags` его указывать не нужно).
+> **Работает только на ESP32** и только в составе сборки, содержащей ядро (см. `../../TRS.md` §2.1).
+
+Прозрачный двунаправленный мост между аппаратным **UART2** (RX/TX, настраиваемые пины) и
+одним сетевым клиентом: TCP-сокетом (по умолчанию порт 3333) **или** WebSocket-терминалом в
+браузере (xterm.js). Сеанс эксклюзивен: первый занявший владеет мостом, второй отклоняется.
+UART0 (USB-преобразователь, `core_terminal`/отладка) не затрагивается.
+
+- **Репозиторий:** https://github.com/Arcanum753/module_uart2tcp
+- **Папка:** `src/module_uart2tcp/`
+- **Флаг активации:** `MODULE_UART2TCP` (генерируется в `src/modules_defines.h` из `src_filter`)
+- **Registry:** `object=module_uart2tcp`, `define=MODULE_UART2TCP`, `namespace=uart2tcp`,
+  `web=1`, `loop=1`, `res=1`, `prio=50`
+- **Env:** `esp32-uart2tcp` (чистый), `esp32-uart2tcp-isp`, `esp32-uart2tcp-swd`,
+  `esp32-uart2tcp-rpico` (наследуют `env:esp32-isp/-swd/-rpico`), `esp32-uart2tcp-macros`
+  (мост + `module_macros`)
+- **Только для платформы:** ESP32 (на ESP8266 нет независимого UART с одновременным RX+TX)
+- **Зависит от модулей:** — (в базовом env добавлены `module_udp`, `module_otaclient` по образцу
+  шаблона; env с макросами — `module_macros`)
+- **Зависит от ядра:** `core_web`, `core_sys`, `core_json`, `core_state`, `core_terminal`,
+  `core_wifi` (продление «жизни» AP: `notifyApClientActivity()`), `core_task`/EERTOS
+  (`SetTask` для отложенных apply/save)
+
+## Назначение
+
+Мост позволяет удалённо работать с последовательным портом внешнего устройства по локальной
+сети: TCP-клиент (`nc`, `putty`, скрипт) или браузерный терминал. Данные передаются как есть
+(бинарно); направления независимы и не смешиваются.
+
+## Функциональные требования
+
+- FR-U2T-1: Конфиг `/config_uart2tcp.json`: `enabled`, `baud`, `dataBits`, `parity`, `stopBits`,
+  `rxPin`, `txPin`, `tcpEnabled`, `tcpPort`, `clientTimeout`.
+- FR-U2T-2: UART2 (`HardwareSerial(2)`) с настраиваемым форматом кадра; слово конфигурации
+  собирается из `dataBits`/`parity`/`stopBits` по раскладке констант `SERIAL_*`.
+- FR-U2T-3: TCP-сервер на `tcpPort` (по умолчанию 3333) с одним активным клиентом.
+- FR-U2T-4: WebSocket `/uart2tcp/ws` для веб-терминала (xterm.js), только бинарные кадры.
+- FR-U2T-5: Эксклюзивный сеанс: второй клиент отклоняется сообщением (TCP) или close-кодом
+  `4000 busy` (WS). Завершение: TCP FIN/RST, WS close-frame, `kick`, idle-таймаут.
+- FR-U2T-6: Lifecycle по состоянию сети: мост поднимается при `enabled` и (STA connected или
+  AP active), останавливается при потере сети (с паузой 3 с) / `enabled=false` / `u2t stop`.
+- FR-U2T-7: Весь доступ к UART и TCP — только из главного цикла; WS-колбэки (задача
+  `async_tcp`) трогают только ring-буферы и флаги сеанса под `SysLockGuard`.
+- FR-U2T-8: Бюджеты: ring UART→net 4096 Б, net→UART 1024 Б; не более 512 Б на направление за
+  вызов `loop()`; без `delay()`/`readString()`/блокирующих `readBytes()`.
+- FR-U2T-9: Правило apply/save: `set` (терминал/шина) — только RAM; `apply` — перезапуск
+  UART/сервера; сохранение — веб `handleSave`, `u2t save`, bus `uart2tcp.save` (отложенное).
+- FR-U2T-10: Read-only ресурсы шины + функция `uart2tcp.save` (без `mode`/`save_mode`).
+- FR-U2T-11: Терминальная команда `u2t` (`show/set/apply/save/kick/stop/start/help`).
+- FR-U2T-12: WS-upgrade защищён одноразовым токеном (`GET /uart2tcp/wstoken`, TTL 10 с) —
+  браузер не отправляет digest-auth в handshake.
+
+## Аппаратные интерфейсы
+
+| Интерфейс | Выводы по умолчанию | Примечание |
+|-----------|---------------------|------------|
+| UART2 RX | GPIO16 | внешний TX чипа → сюда (вход) |
+| UART2 TX | GPIO17 | сюда → внешний RX чипа (выход) |
+
+Подключение: **TX внешнего чипа → GPIO16**, **RX внешнего чипа → GPIO17**, общий GND.
+Для 5 В-логики обязателен преобразователь уровней. На ESP32-WROOM GPIO16/17 свободны (PSRAM нет,
+в отличие от WROVER). Пины программаторов не конфликтуют: ISP 19/23/18/5, SWD/RPICO 21/19/22.
+UART0 (GPIO1/3) не используется и не переназначается.
+
+Валидация пинов (`pinValid`): GPIO 0..39; запрещены 1/3 (UART0) и 6..11 (SPI flash);
+для TX дополнительно запрещены 34..39 (только вход); `rxPin != txPin`.
+
+## Веб-интерфейс
+
+| Метод | URL | Назначение |
+|---|---|---|
+| GET | `/uart2tcp/info` | CVT: конфиг + статус (инициализация формы) |
+| GET | `/uart2tcp/status` | CVT: только статус (опрос ~1 с) |
+| POST | `/uart2tcp/save` | применить + сохранить настройки (валидация на сервере) |
+| POST | `/uart2tcp/kick` | разорвать активный сеанс |
+| GET | `/uart2tcp/wstoken` | одноразовый токен для WS-upgrade |
+| GET | `/uart2tcp/ver` | версия модуля (без авторизации) |
+
+Все маршруты, кроме `/ver`, под `checkAuth`. Страница `uart2tcp.html` (пункт меню —
+`web/_menu.html`): терминал xterm.js, статус, настройки UART/TCP, кнопки Save и
+Disconnect client. Ассеты терминала: `web/xterm.min.js`, `web/xterm.min.css`,
+`web/addon-fit.min.js`.
+
+Состояние формы: скорость — radiobuttons стандартных значений + пункт Custom (поле ввода,
+1..3750000); dataBits/parity/stopBits — `select`; пины, порт и таймаут — числовые поля.
+
+## Конфигурация
+
+`/config_uart2tcp.json` (дефолт поставляется в образе FS):
+
+```json
+{"enabled":true,"baud":115200,"dataBits":8,"parity":0,"stopBits":1,
+ "rxPin":16,"txPin":17,"tcpEnabled":true,"tcpPort":3333,"clientTimeout":300}
+```
+
+- `enabled` — мост включён (иначе UART/сервер не поднимаются).
+- `baud` — 1..3750000 (UI предлагает 300…2000000 + 512000 + Custom). Верхняя граница —
+  75% от теоретических 5 Мбод ESP32 (APB 80 МГц/16).
+- `dataBits` — 5..8; `parity` — 0 none / 1 even / 2 odd; `stopBits` — 1..2.
+- `rxPin`/`txPin` — см. валидацию выше.
+- `tcpEnabled` — поднимать TCP-сервер (при `false` доступен только веб-терминал).
+- `tcpPort` — 1..65535; `clientTimeout` — idle-таймаут сеанса, с (0 = выключен), максимум 86400.
+
+## Ресурсы шины (namespace `uart2tcp`)
+
+| Имя | Тип | RW | Смысл |
+|---|---|---|---|
+| `uart2tcp.enabled` | BOOL | ro | мост включён в конфиге |
+| `uart2tcp.connected` | BOOL | ro | есть активный сеанс |
+| `uart2tcp.session` | ENUM | ro | `none` / `tcp` / `ws` |
+| `uart2tcp.baud` | I32 | ro | текущая скорость UART |
+| `uart2tcp.rx_bytes` | I32 | ro | принято из UART (за сеанс) |
+| `uart2tcp.tx_bytes` | I32 | ro | отправлено в UART (за сеанс) |
+| `uart2tcp.dropped` | I32 | ro | потеряно при переполнении (с момента старта) |
+
+Функция: `uart2tcp.save` (`->`) — отложенное сохранение `/config_uart2tcp.json`.
+`mode`/`save_mode` не регистрируются. Состояния обновляются в `loop()` через
+`core_state.signal(...)` (дедупликация — на шине).
+
+## Терминал
+
+Регистрация — `terminalRegister()` из `begin()` после загрузки конфига. Компонент
+`module_uart2tcp`, команда `u2t`, `editable = true`, справка — `u2t help`.
+
+| Подкоманда | Назначение |
+|---|---|
+| `u2t show` | конфиг, состояние моста/сеанса, клиент, счётчики, `Config: saved/modified` |
+| `u2t set <field> <value>` | только RAM: `baud`, `rxpin`, `txpin`, `databits`, `parity`, `stopbits`, `port`, `timeout`, `enabled`, `tcpenabled` |
+| `u2t apply` | перезапуск UART/сервера с текущим RAM-конфигом |
+| `u2t save` | запись `/config_uart2tcp.json` |
+| `u2t kick` | разрыв активного сеанса |
+| `u2t stop` | временно выключить мост (до `u2t start` или перезагрузки) |
+| `u2t start` | снова включить мост |
+| `u2t help` | справка |
+
+`set` не пишет на FS и не перезапускает UART; `apply` не сохраняет конфиг.
+
+## Слоистая структура
+
+```
+module_uart2tcp_types.h     — лимиты, enum сеанса, strUart2TcpConfig
+module_uart2tcp.h           — класс CLASS_MODULE_UART2TCP, debug-макрос, extern
+module_uart2tcp.cpp         — шаблонный блок: begin/web_Init/ресурсы/конфиг/версии
+module_uart2tcp_engine.h    — U2tWsGate (gate WS-upgrade)
+module_uart2tcp_engine.cpp  — ring-буферы, lifecycle, TCP accept, pump, WS-события,
+                              токен, publishState, отложенные apply/save, loop()
+module_uart2tcp_terminal.cpp — команда u2t
+module_uart2tcp.ini         — 5 env + секция [registry]
+web/                        — uart2tcp.html, _menu.html, config_uart2tcp.json,
+                              xterm.min.js, xterm.min.css, addon-fit.min.js
+```
+
+Локальный `common_module` не заводится: хелперы ring-буферов нужны только engine
+(`static` в `module_uart2tcp_engine.cpp`), валидация пинов/формата — статические методы класса.
+
+## Сторонние ассеты
+
+| Файл | Источник | Лицензия |
+|------|----------|----------|
+| `web/xterm.min.js` | `@xterm/xterm` 6.0.0 (`lib/xterm.js`) | MIT |
+| `web/xterm.min.css` | `@xterm/xterm` 6.0.0 (`css/xterm.css`) | MIT |
+| `web/addon-fit.min.js` | `@xterm/addon-fit` 0.11.0 | MIT |
+
+Файлы взяты из эталонного проекта `esp32-web-terminal-main/frontend/lib` (jsDelivr-сборка;
+шапки файлов сохранены). Служебные `.gz`-версии не поставляются: `GZIP_ENABLED` в ядре
+выключен — отдаются обычные `.js`/`.css`.
+
+## Ограничения и известные особенности
+
+- Только ESP32; ESP8266 не поддерживается.
+- Один активный клиент (TCP или WS). Второй TCP-клиент получает `BUSY: session held by <ip>`,
+  второй WS — close-код `4000` с причиной `busy`.
+- WS-протокол прозрачный, **только бинарные кадры**; текстовые и фрагментированные кадры
+  игнорируются (не смешиваем text/binary). Крупная вставка в терминале дробится на кадры
+  по 64 байта.
+- In-band escape-последовательностей нет (ломают бинарную прозрачность); завершение сеанса —
+  только протокольно (FIN/close-frame/kick/таймаут).
+- `u2t stop` держится до `u2t start` или перезагрузки (обычный `apply` его не снимает).
+- `clientTimeout` закрывает сеанс при отсутствии данных в обе стороны дольше указанного времени.
+- DTR/RTS, RFC2217, несколько клиентов, macro-управление мостом — вне скоупа.
+- При выключенной HTTP-auth WS-токен не требуется (доступ и так открыт); при включённой —
+  токен обязателен.
+
+## Критерии приёмки
+
+- AC-U2T: все 5 env собираются последовательно; в `/state/catalog` есть `uart2tcp.*`;
+  страница `uart2tcp.html` открывается, форма сохраняется без перезагрузки; терминал
+  подключается по WS и передаёт байты в обе стороны; TCP-клиент (`nc`) получает эхо при
+  loopback GPIO16↔GPIO17; второй клиент отклоняется; `u2t kick`/Disconnect client рвут сеанс;
+  baud > 3750000 отклоняется (web `400`, терминал — сообщение).
+
+## Ссылки
+
+- Ядро и конвенции: `../../TRS.md`
+- Слоистая структура: `../../LAYERS.md`
+- Сборка: `../../BUILD.md`
+- Реестр компонентов: `../../INVENTORY.md`
+
+> Если модуль читается вне дерева ядра (standalone), корневые документы доступны в
+> репозитории ядра avr-fota.

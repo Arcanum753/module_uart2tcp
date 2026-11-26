@@ -1,0 +1,1 @@
+{"enabled":true,"baud":115200,"dataBits":8,"parity":0,"stopBits":1,"rxPin":16,"txPin":17,"tcpEnabled":true,"tcpPort":3333,"clientTimeout":300}

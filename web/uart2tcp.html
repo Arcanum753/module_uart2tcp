@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>UART2TCP Bridge</title>
+    <meta http-equiv="Content-type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="xterm.min.css">
+    <style>
+        #u2t_terminal { height: 400px; margin: 6px 0; background: #101418; }
+        .u2t-toolbar { padding: 6px 0; }
+        .u2t-toolbar button { margin-right: 6px; }
+        .u2t-baud-list label { display: inline-block; margin: 2px 8px 2px 0; white-space: nowrap; }
+    </style>
+</head>
+<body>
+    <markup>./page_head.html</markup>
+    <h2 class="title" style="background: #4A7A9B"> <span id="devicename"></span> UART2TCP — мост UART2 ↔ TCP / веб-терминал</h2>
+
+    <!-- Описание -->
+    <div class="content" style="text-align: center;">
+        <table class="global_table_style">
+            <tr><th>Описание / Description</th></tr>
+            <tr><td style="text-align: left; padding: 8px;">
+                <b>RU:</b> Прозрачный двунаправленный мост UART2 ↔ TCP-клиент ↔ WebSocket-терминал.
+                Сеанс эксклюзивен: первый подключившийся клиент (TCP или браузер) владеет мостом,
+                второй отклоняется. UART0 (USB/отладка) не затрагивается. Подключение: TX внешнего
+                чипа → RX GPIO16, RX внешнего чипа → TX GPIO17, общий GND; 5В-логика — через
+                преобразователь уровней.<br>
+                <b>EN:</b> Transparent bidirectional UART2 ↔ TCP client ↔ WebSocket terminal bridge.
+                Exclusive session: the first client (TCP or browser) owns the bridge, the second
+                one is rejected. UART0 (USB/debug) is not touched. Wiring: external TX → GPIO16 (RX),
+                external RX → GPIO17 (TX), common GND; use a level shifter for 5V logic.<br>
+                <small><i>(AI generated)</i></small>
+            </td></tr>
+        </table>
+    </div>
+
+    <!-- Терминал -->
+    <div class="content" style="text-align: center;">
+        <table class="global_table_style">
+            <tr><th>Терминал / Terminal (WebSocket)</th></tr>
+            <tr><td style="padding: 6px;">
+                <div class="u2t-toolbar">
+                    <input type="button" value="Connect" class="button-prog" onclick="connectWs()">
+                    <input type="button" value="Disconnect" onclick="disconnectWs()">
+                    <input type="button" value="Clear" onclick="clearTerm()">
+                    <span id="termStatus" style="margin-left: 8px; font-size: 12px;">disconnected</span>
+                </div>
+                <div id="u2t_terminal"></div>
+            </td></tr>
+        </table>
+    </div>
+
+    <!-- Статус -->
+    <div class="content" style="text-align: center;">
+        <div style="overflow-x: auto;">
+            <table class="global_table_style">
+                <tr><th colspan="2">Статус / Status</th></tr>
+                <tr><td class="label">Мост</td><td><span id="u2t_running">--</span></td></tr>
+                <tr><td class="label">TCP-сервер</td><td><span id="u2t_server">--</span></td></tr>
+                <tr><td class="label">Сеанс</td><td><span id="u2t_session">--</span></td></tr>
+                <tr><td class="label">Клиент</td><td><span id="u2t_client">--</span></td></tr>
+                <tr><td class="label">RX bytes (из UART)</td><td class="align-right"><span id="u2t_rx">--</span></td></tr>
+                <tr><td class="label">TX bytes (в UART)</td><td class="align-right"><span id="u2t_tx">--</span></td></tr>
+                <tr><td class="label">Dropped</td><td class="align-right"><span id="u2t_dropped">--</span></td></tr>
+                <tr><td class="label">Wi-Fi</td><td><span id="u2t_wifi">--</span></td></tr>
+                <tr><td class="label">Конфиг</td><td><span id="u2t_config">--</span></td></tr>
+            </table>
+        </div>
+    </div>
+
+    <!-- Настройки UART -->
+    <div class="content" style="text-align: center;">
+        <table class="global_table_style">
+            <tr><th colspan="2">Настройки UART / UART settings</th></tr>
+            <tr>
+                <td class="label">Мост включён</td>
+                <td><input type="checkbox" id="enabled"></td>
+            </tr>
+            <tr>
+                <td class="label">Скорость (baud)</td>
+                <td style="text-align: left;">
+                    <input type="hidden" id="baud" value="115200">
+                    <div class="u2t-baud-list">
+                        <label><input type="radio" name="baudR" value="300" onchange="baudRadioChanged()">300</label>
+                        <label><input type="radio" name="baudR" value="1200" onchange="baudRadioChanged()">1200</label>
+                        <label><input type="radio" name="baudR" value="2400" onchange="baudRadioChanged()">2400</label>
+                        <label><input type="radio" name="baudR" value="4800" onchange="baudRadioChanged()">4800</label>
+                        <label><input type="radio" name="baudR" value="9600" onchange="baudRadioChanged()">9600</label>
+                        <label><input type="radio" name="baudR" value="19200" onchange="baudRadioChanged()">19200</label>
+                        <label><input type="radio" name="baudR" value="38400" onchange="baudRadioChanged()">38400</label>
+                        <label><input type="radio" name="baudR" value="57600" onchange="baudRadioChanged()">57600</label>
+                        <label><input type="radio" name="baudR" value="74880" onchange="baudRadioChanged()">74880</label>
+                        <label><input type="radio" name="baudR" value="115200" onchange="baudRadioChanged()">115200</label>
+                        <label><input type="radio" name="baudR" value="230400" onchange="baudRadioChanged()">230400</label>
+                        <label><input type="radio" name="baudR" value="250000" onchange="baudRadioChanged()">250000</label>
+                        <label><input type="radio" name="baudR" value="500000" onchange="baudRadioChanged()">500000</label>
+                        <label><input type="radio" name="baudR" value="512000" onchange="baudRadioChanged()">512000</label>
+                        <label><input type="radio" name="baudR" value="1000000" onchange="baudRadioChanged()">1000000</label>
+                        <label><input type="radio" name="baudR" value="2000000" onchange="baudRadioChanged()">2000000</label>
+                        <label><input type="radio" name="baudR" value="custom" id="baudR_custom" onchange="baudRadioChanged()">Custom</label>
+                        <input type="number" id="baudCustom" min="1" max="3750000" value="115200" style="width: 110px; display: none;">
+                    </div>
+                </td>
+            </tr>
+            <tr>
+                <td class="label">Data bits</td>
+                <td>
+                    <select id="dataBits">
+                        <option value="5">5</option>
+                        <option value="6">6</option>
+                        <option value="7">7</option>
+                        <option value="8">8</option>
+                    </select>
+                </td>
+            </tr>
+            <tr>
+                <td class="label">Parity</td>
+                <td>
+                    <select id="parity">
+                        <option value="0">none</option>
+                        <option value="1">even</option>
+                        <option value="2">odd</option>
+                    </select>
+                </td>
+            </tr>
+            <tr>
+                <td class="label">Stop bits</td>
+                <td>
+                    <select id="stopBits">
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                    </select>
+                </td>
+            </tr>
+            <tr>
+                <td class="label">RX pin (внешний TX → сюда)</td>
+                <td><input type="number" id="rxPin" min="0" max="39" value="16" style="width: 80px;"></td>
+            </tr>
+            <tr>
+                <td class="label">TX pin (сюда → внешний RX)</td>
+                <td><input type="number" id="txPin" min="0" max="39" value="17" style="width: 80px;"></td>
+            </tr>
+        </table>
+    </div>
+
+    <!-- Настройки TCP -->
+    <div class="content" style="text-align: center;">
+        <table class="global_table_style">
+            <tr><th colspan="2">Настройки TCP / TCP settings</th></tr>
+            <tr>
+                <td class="label">TCP-сервер включён</td>
+                <td><input type="checkbox" id="tcpEnabled"></td>
+            </tr>
+            <tr>
+                <td class="label">Порт</td>
+                <td><input type="number" id="tcpPort" min="1" max="65535" value="3333" style="width: 100px;"></td>
+            </tr>
+            <tr>
+                <td class="label">Idle-таймаут клиента (с, 0 = выкл)</td>
+                <td><input type="number" id="clientTimeout" min="0" max="86400" value="300" style="width: 100px;"></td>
+            </tr>
+            <tr><td colspan="2" style="text-align: center; padding: 8px;">
+                <input type="button" value="Save" class="button-prog" onclick="saveConfig()">
+                <input type="button" value="Disconnect client" onclick="kickClient()">
+                <span id="saveStatus" style="margin-left: 8px; font-size: 12px;"></span>
+            </td></tr>
+        </table>
+    </div>
+
+    <div class="footer">
+        Module version: <span id="u2tversion"> </span> &nbsp;|&nbsp;
+        Build: <span id="u2tgentime"> </span> <br>
+    </div>
+
+    <markup>./page_bottom.html</markup>
+    <script src="GetJson.js" defer></script>
+    <script src="GetMarkup.js" defer></script>
+    <script src="xterm.min.js"></script>
+    <script src="addon-fit.min.js"></script>
+    <script>
+        let term = null, fitAddon = null, ws = null, reconnectTimer = null, wantConnect = false;
+
+        function setTermStatus(text) {
+            document.getElementById('termStatus').innerText = text;
+        }
+
+        // ---------------- терминал xterm.js ----------------
+        function initTerm() {
+            if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') {
+                setTermStatus('xterm.js failed to load');
+                return;
+            }
+            term = new Terminal({
+                cursorBlink: true, fontSize: 14, scrollback: 5000, convertEol: true,
+                fontFamily: "Menlo, Consolas, 'Courier New', monospace",
+                theme: { background: '#101418', foreground: '#e0e0e0', cursor: '#7ec8ff' }
+            });
+            fitAddon = new FitAddon.FitAddon();
+            term.loadAddon(fitAddon);
+            term.open(document.getElementById('u2t_terminal'));
+            fitAddon.fit();
+            term.onData(function(data) {
+                if (!ws || ws.readyState !== WebSocket.OPEN) return;
+                const enc = new TextEncoder().encode(data);
+                // Крупную вставку дробим на кадры по 64 байта, чтобы не
+                // переполнить приёмный буфер UART.
+                if (enc.length <= 64) {
+                    ws.send(enc);
+                } else {
+                    let i = 0;
+                    (function chunk() {
+                        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+                        ws.send(enc.slice(i, i + 64));
+                        i += 64;
+                        if (i < enc.length) setTimeout(chunk, 10);
+                    })();
+                }
+            });
+            window.addEventListener('resize', function() { if (fitAddon) fitAddon.fit(); });
+        }
+
+        async function connectWs() {
+            if (!term) return;
+            wantConnect = true;
+            if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+            setTermStatus('requesting token...');
+            let token;
+            try {
+                const r = await fetch('/uart2tcp/wstoken');
+                if (!r.ok) {
+                    setTermStatus('token error: HTTP ' + r.status);
+                    wantConnect = false;
+                    return;
+                }
+                token = (await r.text()).trim();
+            } catch (e) {
+                setTermStatus('token fetch failed');
+                wantConnect = false;
+                return;
+            }
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(proto + '//' + location.host + '/uart2tcp/ws?token=' + encodeURIComponent(token));
+            ws.binaryType = 'arraybuffer';
+            ws.onopen = function() { setTermStatus('connected'); };
+            ws.onmessage = function(evt) {
+                // Только бинарные кадры (прозрачный режим).
+                if (evt.data instanceof ArrayBuffer) term.write(new Uint8Array(evt.data));
+            };
+            ws.onclose = function(evt) {
+                ws = null;
+                let why = '';
+                if (evt.code === 4000) why = ' (busy: another client holds the bridge)';
+                else if (evt.code === 4001) why = ' (kicked)';
+                else if (evt.code === 4002) why = ' (idle timeout)';
+                else if (evt.code === 4003) why = ' (bridge reconfigured/stopped)';
+                setTermStatus('disconnected' + why);
+                // Авто-переподключение с паузой 3 с, кроме busy/kick/reconfig.
+                if (wantConnect && evt.code !== 4000 && evt.code !== 4001 && evt.code !== 4003) {
+                    reconnectTimer = setTimeout(connectWs, 3000);
+                }
+            };
+            ws.onerror = function() { };
+        }
+
+        function disconnectWs() {
+            wantConnect = false;
+            if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+            if (ws) ws.close();
+            setTermStatus('disconnected');
+        }
+
+        function clearTerm() { if (term) term.clear(); }
+
+        window.addEventListener('beforeunload', function(e) {
+            if (ws && ws.readyState === WebSocket.OPEN) { e.preventDefault(); }
+        });
+
+        // ---------------- скорость: radiobuttons + Custom ----------------
+        function syncBaudRadios() {
+            const v = document.getElementById('baud').value;
+            const radios = document.getElementsByName('baudR');
+            let matched = false;
+            for (const r of radios) {
+                if (r.value === v) { r.checked = true; matched = true; }
+            }
+            const custom = document.getElementById('baudCustom');
+            if (!matched) {
+                document.getElementById('baudR_custom').checked = true;
+                custom.value = v;
+                custom.style.display = '';
+            } else {
+                custom.style.display = 'none';
+            }
+        }
+
+        function baudRadioChanged() {
+            const custom = document.getElementById('baudCustom');
+            const isCustom = document.getElementById('baudR_custom').checked;
+            custom.style.display = isCustom ? '' : 'none';
+            if (isCustom) custom.focus();
+        }
+
+        function currentBaud() {
+            const radios = document.getElementsByName('baudR');
+            for (const r of radios) {
+                if (r.checked && r.value !== 'custom') return parseInt(r.value, 10);
+            }
+            return parseInt(document.getElementById('baudCustom').value, 10);
+        }
+
+        // ---------------- сохранение / kick / статус ----------------
+        async function saveConfig() {
+            const statusEl = document.getElementById('saveStatus');
+            const baud = currentBaud();
+            if (!(baud >= 1 && baud <= 3750000)) {
+                statusEl.innerText = 'Baud must be 1..3750000';
+                return;
+            }
+            const rxPin = parseInt(document.getElementById('rxPin').value, 10);
+            const txPin = parseInt(document.getElementById('txPin').value, 10);
+            if (rxPin === txPin) {
+                statusEl.innerText = 'RX and TX pins must differ';
+                return;
+            }
+            const params = new URLSearchParams({
+                enabled: document.getElementById('enabled').checked ? 'true' : 'false',
+                baud: String(baud),
+                dataBits: document.getElementById('dataBits').value,
+                parity: document.getElementById('parity').value,
+                stopBits: document.getElementById('stopBits').value,
+                rxPin: String(rxPin),
+                txPin: String(txPin),
+                tcpEnabled: document.getElementById('tcpEnabled').checked ? 'true' : 'false',
+                tcpPort: document.getElementById('tcpPort').value,
+                clientTimeout: document.getElementById('clientTimeout').value
+            });
+            statusEl.innerText = 'Saving...';
+            try {
+                const resp = await fetch('/uart2tcp/save?' + params.toString(), { method: 'POST' });
+                if (resp.ok) {
+                    statusEl.innerText = 'Saved';
+                    document.getElementById('baud').value = String(baud);
+                    syncBaudRadios();
+                    updateStatus();
+                } else {
+                    statusEl.innerText = 'Error: ' + (await resp.text());
+                }
+            } catch (e) {
+                statusEl.innerText = 'Error';
+            }
+            setTimeout(function() { statusEl.innerText = ''; }, 4000);
+        }
+
+        async function kickClient() {
+            try { await fetch('/uart2tcp/kick', { method: 'POST' }); } catch (e) {}
+            updateStatus();
+        }
+
+        async function updateStatus() {
+            try {
+                const resp = await fetch('/uart2tcp/status');
+                const text = await resp.text();
+                for (const line of text.split('\n')) {
+                    const parts = line.split('|');
+                    if (parts.length >= 2) {
+                        const el = document.getElementById(parts[0]);
+                        if (el) el.innerText = parts[1];
+                    }
+                }
+            } catch (e) {}
+        }
+
+        window.onload = function() {
+            initTerm();
+            setTimeout(function() {
+                ApplyCVT('/system/version')
+                    .then(function() { return ApplyCVT('/uart2tcp/info'); })
+                    .then(function() { syncBaudRadios(); })
+                    .then(function() { return ApplyCVT('/uart2tcp/ver'); });
+            }, 500);
+            updateStatus();
+            setInterval(updateStatus, 1000);
+        };
+    </script>
+</body>
+</html>
