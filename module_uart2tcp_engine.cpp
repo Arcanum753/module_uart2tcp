@@ -59,6 +59,23 @@ static void ringCommit(size_t &tail, size_t cap, size_t n) {
 }
 
 // ============================================================
+// Состояние TCP-соединения без опоры на errno-эвристику
+// WiFiClient::connected() (в core 2.0.17 делает recv() длиной 0 и
+// полагается на «залипший» errno). MSG_PEEK длиной 1: >0 — данные,
+// 0 — FIN от пира, <0 + EWOULDBLOCK/EAGAIN — живо, иначе — ошибка.
+// ============================================================
+
+static int tcpPeerState(int fd) {
+    if (fd < 0) { return -1; }
+    uint8_t b = 0;
+    int r = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (r > 0) { return 1; }
+    if (r == 0) { return 0; }
+    if (errno == EWOULDBLOCK || errno == EAGAIN) { return 1; }
+    return -1;
+}
+
+// ============================================================
 // WS-gate: перехват upgrade на /uart2tcp/ws до AsyncWebSocket.
 // ============================================================
 
@@ -197,7 +214,7 @@ void CLASS_MODULE_UART2TCP::stopBridge() {
 void CLASS_MODULE_UART2TCP::tcpAccept() {
     if (!_serverUp) { return; }
     WiFiClient nc = _server.available();
-    if (!nc) { return; }
+    if (nc.fd() < 0) { return; }
 
     if (!_running || _session != U2T_SESSION_NONE) {
         // Второй клиент: best-effort сообщение и разрыв (без блокировок).
@@ -319,9 +336,16 @@ void CLASS_MODULE_UART2TCP::pumpNet() {
             }
         }
 
-        // Детект FIN/RST.
-        if (!_tcp.connected()) {
-            sessionClose(0, "tcp disconnect");
+        // Детект FIN/RST (детерминированно, без errno-эвристики connected()).
+        // При FIN сначала дочитываем уже принятые в буфер байты.
+        int st = tcpPeerState(_tcp.fd());
+        if (st == 0) {
+            if (_tcp.available() == 0) {
+                sessionClose(0, "tcp closed");
+                return;
+            }
+        } else if (st < 0) {
+            sessionClose(0, "tcp error");
             return;
         }
     }
