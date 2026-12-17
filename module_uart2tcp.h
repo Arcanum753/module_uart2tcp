@@ -1,13 +1,14 @@
-#ifndef _MODULE_UART2TCP_h
+#if !defined(_MODULE_UART2TCP_h)
 #define _MODULE_UART2TCP_h
 
 #include "main.h"
 
 #include "mod_context.h"
 
-#ifdef DEBUG_UART2TCP
+#if defined(DEBUG_UART2TCP)
 #define DEBUGUART2TCP(...) DBG_MOD("[M_UART2TCP] ", __VA_ARGS__)
-#else
+#endif
+#if !defined(DEBUG_UART2TCP)
 #define DEBUGUART2TCP(...)
 #endif
 
@@ -19,7 +20,7 @@
 
 // ============================================================
 // module_uart2tcp — прозрачный мост UART2 <-> TCP-клиент <->
-// WebSocket-терминал (xterm.js). Только ESP32. Сеанс эксклюзивен:
+// WebSocket-терминал (term.min.js). Только ESP32. Сеанс эксклюзивен:
 // первый занявший (TCP или WS) владеет мостом, второй отклоняется.
 // Весь доступ к UART и TCP — из главного цикла; WS-колбэки трогают
 // только ring-буферы и флаги сеанса под SysLockGuard.
@@ -152,6 +153,7 @@ protected:
     bool _pendingApply;
     bool _pendingSave;
     bool _kickReq;
+    bool _flushUartReq;   // запрос очистки FIFO UART (WS открыт из async_tcp)
 
     // Lifecycle по Wi-Fi и периодические действия.
     uint32_t _wifiLostSinceMs;   // 0 — сеть есть

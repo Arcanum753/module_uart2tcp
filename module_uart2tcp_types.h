@@ -1,4 +1,4 @@
-#ifndef _MODULE_UART2TCP_TYPES_h
+#if !defined(_MODULE_UART2TCP_TYPES_h)
 #define _MODULE_UART2TCP_TYPES_h
 
 // ============================================================

@@ -51,6 +51,7 @@ CLASS_MODULE_UART2TCP::CLASS_MODULE_UART2TCP()
     _pendingApply = false;
     _pendingSave = false;
     _kickReq = false;
+    _flushUartReq = false;
     _wifiLostSinceMs = 0;
     _lastCleanupMs = 0;
     _lastPublishMs = 0;
@@ -282,8 +283,11 @@ void CLASS_MODULE_UART2TCP::handleSave(AsyncWebServerRequest *request) {
     saveConfig();
 
     // Применение — в главном цикле: UART/сервер из async_tcp трогать нельзя.
-    _pendingApply = true;
-    SetTask(deferredApplyTask);
+    // Задачу ставим только при переходе флага false -> true (без дублей).
+    if (!_pendingApply) {
+        _pendingApply = true;
+        SetTask(deferredApplyTask);
+    }
 
     request->send(200, "text/plain", "OK");
 }
@@ -380,8 +384,10 @@ bool CLASS_MODULE_UART2TCP::saveConfig() {
 // Публичное API (часть, зависящая только от конфига)
 // ============================================================
 void CLASS_MODULE_UART2TCP::saveNow() {
-    _pendingSave = true;
-    SetTask(deferredSaveTask);
+    if (!_pendingSave) {
+        _pendingSave = true;
+        SetTask(deferredSaveTask);
+    }
 }
 
 bool CLASS_MODULE_UART2TCP::saveConfigNow() {

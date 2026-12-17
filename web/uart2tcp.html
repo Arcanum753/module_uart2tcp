@@ -5,11 +5,10 @@
     <meta http-equiv="Content-type" content="text/html; charset=utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="xterm.min.css">
     <style>
-        /* xterm наследует text-align от таблицы — принудительно влево, как в консоли */
+        /* Терминал: тёмный контейнер, текст слева как в консоли */
         #u2t_terminal { height: 400px; margin: 6px 0; background: #101418; text-align: left; }
-        #u2t_terminal .xterm { text-align: left; }
+        #u2t_terminal pre { text-align: left; }
         .u2t-toolbar { padding: 6px 0; }
         .u2t-toolbar input { margin-right: 8px; }
         .u2t-inline label { margin-right: 12px; white-space: nowrap; }
@@ -192,8 +191,7 @@
     <markup>./page_bottom.html</markup>
     <script src="GetJson.js" defer></script>
     <script src="GetMarkup.js" defer></script>
-    <script src="xterm.min.js"></script>
-    <script src="addon-fit.min.js"></script>
+    <script src="term.min.js"></script>
     <script>
         let term = null, fitAddon = null, ws = null, reconnectTimer = null;
         let wantConnect = false, connGen = 0;
@@ -213,10 +211,10 @@
             else connectWs();
         }
 
-        // ---------------- терминал xterm.js ----------------
+        // ---------------- терминал (term.min.js) ----------------
         function initTerm() {
             if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') {
-                setTermStatus('xterm.js failed to load');
+                setTermStatus('term.min.js failed to load');
                 return;
             }
             term = new Terminal({

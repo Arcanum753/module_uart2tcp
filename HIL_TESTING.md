@@ -178,7 +178,7 @@ LED PC13 мигает ~1 Гц (heartbeat). Прошивка собирается
 ```powershell
 $env:PATH = "$env:USERPROFILE\.platformio\penv\Scripts;$env:PATH"
 pio run -e esp32-uart2tcp -t upload      # прошивка
-pio run -e esp32-uart2tcp -t uploadfs    # образ ФС: страница uart2tcp.html + xterm.js + меню
+pio run -e esp32-uart2tcp -t uploadfs    # образ ФС: страница uart2tcp.html + term.min.js + меню
 ```
 
 `uploadfs` заменяет файловую систему целиком (включая настройки Wi-Fi) — после него устройство
@@ -186,7 +186,7 @@ pio run -e esp32-uart2tcp -t uploadfs    # образ ФС: страница uar
 SSID/пароль домашней сети; сохраните.
 
 Альтернатива без заливки всего образа: загрузить через страницу **Filesystem** файлы
-`uart2tcp.html`, `xterm.min.js`, `xterm.min.css`, `addon-fit.min.js`, `config_uart2tcp.json`
+`uart2tcp.html`, `term.min.js`, `config_uart2tcp.json`
 (пункт меню при этом не появится — страница открывается по адресу `http://<ip>/uart2tcp.html`).
 
 ### 6.2. Уникальные имена

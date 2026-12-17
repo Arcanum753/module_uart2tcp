@@ -6,7 +6,8 @@
 
 Прозрачный двунаправленный мост между аппаратным **UART2** (RX/TX, настраиваемые пины) и
 одним сетевым клиентом: TCP-сокетом (по умолчанию порт 3333) **или** WebSocket-терминалом в
-браузере (xterm.js). Сеанс эксклюзивен: первый занявший владеет мостом, второй отклоняется.
+браузере (встроенный минималистичный терминал `term.min.js`). Сеанс эксклюзивен: первый занявший
+владеет мостом, второй отклоняется.
 UART0 (USB-преобразователь, `core_terminal`/отладка) не затрагивается.
 
 - **Репозиторий:** https://github.com/Arcanum753/module_uart2tcp
@@ -16,7 +17,7 @@ UART0 (USB-преобразователь, `core_terminal`/отладка) не 
   `web=1`, `loop=1`, `res=1`, `prio=50`
 - **Env:** `esp32-uart2tcp` (чистый), `esp32-uart2tcp-isp`, `esp32-uart2tcp-swd`,
   `esp32-uart2tcp-rpico` (наследуют `env:esp32-isp/-swd/-rpico`), `esp32-uart2tcp-macros`
-  (мост + `module_macros`)
+  (мост + `module_macros`, наследует `env:esp32_macro`)
 - **Только для платформы:** ESP32 (на ESP8266 нет независимого UART с одновременным RX+TX)
 - **Зависит от модулей:** — (в базовом env добавлены `module_udp`, `module_otaclient` по образцу
   шаблона; env с макросами — `module_macros`)
@@ -37,7 +38,7 @@ UART0 (USB-преобразователь, `core_terminal`/отладка) не 
 - FR-U2T-2: UART2 (`HardwareSerial(2)`) с настраиваемым форматом кадра; слово конфигурации
   собирается из `dataBits`/`parity`/`stopBits` по раскладке констант `SERIAL_*`.
 - FR-U2T-3: TCP-сервер на `tcpPort` (по умолчанию 3333) с одним активным клиентом.
-- FR-U2T-4: WebSocket `/uart2tcp/ws` для веб-терминала (xterm.js), только бинарные кадры.
+- FR-U2T-4: WebSocket `/uart2tcp/ws` для веб-терминала (`term.min.js`), только бинарные кадры.
 - FR-U2T-5: Эксклюзивный сеанс: второй клиент отклоняется сообщением (TCP) или close-кодом
   `4000 busy` (WS). Завершение: TCP FIN/RST, WS close-frame, `kick`, idle-таймаут.
 - FR-U2T-6: Lifecycle по состоянию сети: мост поднимается при `enabled` и (STA connected или
@@ -80,10 +81,12 @@ UART0 (GPIO1/3) не используется и не переназначает
 | GET | `/uart2tcp/ver` | версия модуля (без авторизации) |
 
 Все маршруты, кроме `/ver`, под `checkAuth`. Страница `uart2tcp.html` (пункт меню —
-`web/_menu.html`): терминал xterm.js (текст выровнен влево, как в консоли), статус,
-настройки UART/TCP. Кнопка терминала одна — переключатель **Connect/Disconnect**
-(подпись меняется по состоянию; нажатие во время авто-переподключения его отменяет).
-Ассеты терминала: `web/xterm.min.js`, `web/xterm.min.css`, `web/addon-fit.min.js`.
+`web/_menu.html`): встроенный минималистичный терминал `term.min.js` (текст выровнен влево,
+как в консоли), статус, настройки UART/TCP. Кнопка терминала одна — переключатель
+**Connect/Disconnect** (подпись меняется по состоянию; нажатие во время авто-переподключения
+его отменяет). Ассет терминала: `web/term.min.js` (drop-in замена xterm.js + FitAddon:
+`window.Terminal`, `window.FitAddon`; поддержка `\r`, `\b`, базовых ANSI SGR-цветов,
+`\x1b[2J`, `\x1b[K`, ввод/вставка, `scrollback`).
 
 Состояние формы: скорость — таблица-сетка стандартных значений (4×4) + пункт Custom
 (поле ввода, 1..3750000); формат кадра (dataBits/parity/stopBits) — одной строкой;
@@ -155,7 +158,7 @@ module_uart2tcp_engine.cpp  — ring-буферы, lifecycle, TCP accept, pump, 
 module_uart2tcp_terminal.cpp — команда u2t
 module_uart2tcp.ini         — 5 env + секция [registry]
 web/                        — uart2tcp.html, _menu.html, config_uart2tcp.json,
-                              xterm.min.js, xterm.min.css, addon-fit.min.js
+                              term.min.js
 tools/tcp_test.ps1          — проверка TCP-сессии без PuTTY (send с/без CR/LF + чтение)
 HIL_TESTING.md              — методика стендов (4 ESP32 + цели) и результаты прогона
 ```
@@ -163,17 +166,39 @@ HIL_TESTING.md              — методика стендов (4 ESP32 + це�
 Локальный `common_module` не заводится: хелперы ring-буферов нужны только engine
 (`static` в `module_uart2tcp_engine.cpp`), валидация пинов/формата — статические методы класса.
 
-## Сторонние ассеты
+## Веб-терминал
 
-| Файл | Источник | Лицензия |
-|------|----------|----------|
-| `web/xterm.min.js` | `@xterm/xterm` 6.0.0 (`lib/xterm.js`) | MIT |
-| `web/xterm.min.css` | `@xterm/xterm` 6.0.0 (`css/xterm.css`) | MIT |
-| `web/addon-fit.min.js` | `@xterm/addon-fit` 0.11.0 | MIT |
+`web/term.min.js` — собственный минималистичный drop-in модуль (~4.3 КБ вместо ~490 КБ
+`xterm.js` + FitAddon). Предоставляет `window.Terminal` и `window.FitAddon = { FitAddon }`,
+совместимые с `uart2tcp.html`: `open`, `write`/`writeln`, `clear`, `reset`, `focus`,
+`dispose`, `onData`, `loadAddon`, `options`, `cols`, `rows`, `FitAddon.activate/fit/dispose`.
+Поддерживает бинарный поток `Uint8Array` (через `TextDecoder({stream:true})`), `\n`, `\r`
+(перезапись строки с сохранением ANSI-цветов соседних ячеек), `\b`, `\t`, базовые SGR-цвета
+(`30..37`, `90..97`, bold/22/39/0), `\x1b[2J`, `\x1b[K`, ввод с клавиатуры/вставку и
+автопрокрутку. Сторонних ассетов нет; служебные `.gz`-версии не поставляются
+(`GZIP_ENABLED` в ядре выключен).
 
-Файлы взяты из эталонного проекта `esp32-web-terminal-main/frontend/lib` (jsDelivr-сборка;
-шапки файлов сохранены). Служебные `.gz`-версии не поставляются: `GZIP_ENABLED` в ядре
-выключен — отдаются обычные `.js`/`.css`.
+## Согласованность буферов и сеанса (2026-12-17)
+
+- Доступ к `_rxRing`/`_txRing`, `_rxHead/_rxTail/_txHead/_txTail`, `_rxBytes/_txBytes/_dropped`,
+  `_lastActivityMs` и флагам сеанса — только под `SysLockGuard`. Вызовы `_uart.read/write`,
+  `_tcp.read`, `send(..., MSG_DONTWAIT)`, `_ws.client()/binary()` выполняются вне лока;
+  в WS-ветке `pumpNet()` `_rxTail` сдвигается под локом и только при совпадении
+  `_session == U2T_SESSION_WS && _wsClientId == id`.
+- Старт сеанса: оба ring-буфера и `_rxBytes/_txBytes` сбрасываются в ноль; FIFO UART
+  очищается (TCP — сразу в `tcpAccept()` на Core 1, WS — по флагу `_flushUartReq` в начале
+  `loop()`). `tcpAccept()` и `WS_EVT_CONNECT` продлевают AP через
+  `core_wifi.notifyApClientActivity()`.
+- Закрытие сеанса (`sessionClose()` и `WS_EVT_DISCONNECT`): `_rxBytes/_txBytes = 0`;
+  в WS-дисконнекте дополнительно `_lastPublishMs = 0` для немедленной публикации состояния.
+- Переполнение: при полном `_rxRing`/`_txRing` излишек вычитывается и учитывается в
+  `_dropped`; при отсутствии активного сеанса UART дренируется без записи в ring и без
+  увеличения `_rxBytes` (старая телеметрия не копится).
+- `handleSave()`/`saveNow()` ставят отложенную EERTOS-задачу только при переходе флага
+  `_pendingApply/_pendingSave` `false → true`; idle-таймаут считается через 64-битное
+  произведение `(uint64_t)clientTimeout * 1000ULL`.
+- Сетевые env: `esp32-uart2tcp-macros` наследует `env:esp32_macro` (в `module_macros.ini`
+  окружение называется `esp32_macro`, не `esp32-macros`).
 
 ## Ограничения и известные особенности
 

@@ -79,10 +79,9 @@ static int tcpPeerState(int fd) {
 // WS-gate: перехват upgrade на /uart2tcp/ws до AsyncWebSocket.
 // ============================================================
 
-U2tWsGate::U2tWsGate() : _deny(0) {}
+U2tWsGate::U2tWsGate() {}
 
 bool U2tWsGate::canHandle(AsyncWebServerRequest *request) {
-    _deny = 0;
     if (request->method() != HTTP_GET) { return false; }
     if (!request->url().equals(U2T_WS_URL)) { return false; }
     if (!request->isExpectedRequestedConnType(RCT_WS)) { return false; }
@@ -94,7 +93,7 @@ bool U2tWsGate::canHandle(AsyncWebServerRequest *request) {
     if (core_sys.httpAuthEnabled()) {
         AsyncWebParameter *p = request->getParam("token");
         if (p == nullptr || !module_uart2tcp.tokenConsume(p->value().c_str())) {
-            _deny = 1;
+            // Невалидный/просроченный токен: перехватываем и отдаём 403.
             return true;
         }
     }
@@ -229,12 +228,22 @@ void CLASS_MODULE_UART2TCP::tcpAccept() {
 
     _tcp = nc;
     _tcp.setNoDelay(true);
-    _session = U2T_SESSION_TCP;
-    _sessionIp = _tcp.remoteIP();
-    _lastActivityMs = millis();
-    // Старую телеметрию новому клиенту не отправляем.
-    _rxHead = 0; _rxTail = 0;
-    _rxBytes = 0; _txBytes = 0;
+
+    // Остаток непрочитанных байт из аппаратного FIFO UART отбрасываем,
+    // чтобы старые данные не попали в начало нового сеанса.
+    while (_uart.available() > 0) { _uart.read(); }
+
+    {
+        SysLockGuard g;
+        _session = U2T_SESSION_TCP;
+        _sessionIp = _tcp.remoteIP();
+        _lastActivityMs = millis();
+        // Оба буфера и счётчики — с чистого листа.
+        _rxHead = 0; _rxTail = 0;
+        _txHead = 0; _txTail = 0;
+        _rxBytes = 0; _txBytes = 0;
+    }
+    core_wifi.notifyApClientActivity();
     DEBUGUART2TCP("TCP session from %s\r\n", _sessionIp.toString().c_str());
     publishState();
 }
@@ -244,9 +253,14 @@ void CLASS_MODULE_UART2TCP::sessionClose(uint16_t wsCode, const char *reason) {
     U2tSession old = _session;
     if (_session == U2T_SESSION_TCP) { _tcp.stop(); }
     if (_session == U2T_SESSION_WS)  { _ws.close(_wsClientId, wsCode, reason); }
-    _session = U2T_SESSION_NONE;
-    _wsClientId = 0;
-    _sessionIp = IPAddress();
+    {
+        SysLockGuard g;
+        _session = U2T_SESSION_NONE;
+        _wsClientId = 0;
+        _sessionIp = IPAddress();
+        // Счётчики отражают трафик активного сеанса — при закрытии обнуляем.
+        _rxBytes = 0; _txBytes = 0;
+    }
     publishState();
     DEBUGUART2TCP("session %s closed (%s)\r\n",
                   (old == U2T_SESSION_TCP) ? "tcp" : "ws", reason);
@@ -269,66 +283,152 @@ void CLASS_MODULE_UART2TCP::kickNow() {
 void CLASS_MODULE_UART2TCP::pumpUart() {
     if (!_uartUp) { return; }
 
-    // UART -> rxRing.
+    // UART -> rxRing. Чтение из _uart — только на Core 1, вне лока;
+    // ring-буферы и счётчики (общие с async_tcp) — под SysLockGuard.
     int av = _uart.available();
     if (av > 0) {
-        size_t space = ringFree(_rxHead, _rxTail, U2T_RX_RING_SIZE);
-        size_t n = (size_t)av;
-        if (n > U2T_PUMP_CHUNK) { n = U2T_PUMP_CHUNK; }
-        if (n > space) { n = space; }
-        if (n > 0) {
-            size_t got = _uart.read(_pumpBuf, n);
+        bool sessionNone = false;
+        size_t space = 0;
+        {
+            SysLockGuard g;
+            sessionNone = (_session == U2T_SESSION_NONE);
+            if (!sessionNone) {
+                space = ringFree(_rxHead, _rxTail, U2T_RX_RING_SIZE);
+            }
+        }
+
+        if (sessionNone) {
+            // Без активного сеанса данные никому не нужны: дренируем FIFO,
+            // не копим старую телеметрию в ring и не считаем её в _rxBytes.
+            while (_uart.available() > 0) {
+                int n = _uart.available();
+                if (n > (int)U2T_PUMP_CHUNK) { n = (int)U2T_PUMP_CHUNK; }
+                if (_uart.read(_pumpBuf, (size_t)n) <= 0) { break; }
+            }
+        } else if (space == 0) {
+            // Сеанс есть, но rxRing полон: вычитываем излишек из UART,
+            // чтобы не завис аппаратный FIFO, и учитываем потери.
+            size_t n = (size_t)av;
+            if (n > U2T_PUMP_CHUNK) { n = U2T_PUMP_CHUNK; }
+            int got = _uart.read(_pumpBuf, n);
             if (got > 0) {
-                ringWrite(_rxRing, U2T_RX_RING_SIZE, _rxHead, _rxTail, _pumpBuf, got);
-                _rxBytes += (uint32_t)got;
-                if (_session != U2T_SESSION_NONE) { _lastActivityMs = millis(); }
+                SysLockGuard g;
+                _dropped += (uint32_t)got;
+            }
+        } else {
+            size_t n = (size_t)av;
+            if (n > U2T_PUMP_CHUNK) { n = U2T_PUMP_CHUNK; }
+            if (n > space) { n = space; }
+            if (n > 0) {
+                int got = _uart.read(_pumpBuf, n);
+                if (got > 0) {
+                    SysLockGuard g;
+                    size_t w = ringWrite(_rxRing, U2T_RX_RING_SIZE, _rxHead, _rxTail,
+                                         _pumpBuf, (size_t)got);
+                    _rxBytes += (uint32_t)w;
+                    if (w < (size_t)got) { _dropped += (uint32_t)((size_t)got - w); }
+                    if (_session != U2T_SESSION_NONE) { _lastActivityMs = millis(); }
+                }
             }
         }
     }
 
     // txRing -> UART (по availableForWrite — без блокировок).
-    size_t used = ringUsed(_txHead, _txTail, U2T_TX_RING_SIZE);
+    size_t used = 0;
+    U2tSession snapSession = U2T_SESSION_NONE;
+    uint32_t snapWsId = 0;
+    {
+        SysLockGuard g;
+        used = ringUsed(_txHead, _txTail, U2T_TX_RING_SIZE);
+        snapSession = _session;
+        snapWsId = _wsClientId;
+    }
     if (used > 0) {
         int fw = _uart.availableForWrite();
         if (fw > 0) {
             size_t n = used;
             if (n > U2T_PUMP_CHUNK) { n = U2T_PUMP_CHUNK; }
             if (n > (size_t)fw) { n = (size_t)fw; }
-            ringPeek(_txRing, U2T_TX_RING_SIZE, _txHead, _txTail, _pumpBuf, n);
-            size_t w = _uart.write(_pumpBuf, n);
-            if (w > 0) {
-                ringCommit(_txTail, U2T_TX_RING_SIZE, w);
-                _txBytes += (uint32_t)w;
-                if (_session != U2T_SESSION_NONE) { _lastActivityMs = millis(); }
+            {
+                SysLockGuard g;
+                // Между снятием used и peek сеанс мог смениться (сброс ring).
+                if (_session == snapSession && _wsClientId == snapWsId) {
+                    n = ringPeek(_txRing, U2T_TX_RING_SIZE, _txHead, _txTail, _pumpBuf, n);
+                } else {
+                    n = 0;
+                }
+            }
+            if (n > 0) {
+                size_t w = _uart.write(_pumpBuf, n);
+                if (w > 0) {
+                    SysLockGuard g;
+                    // Коммитим, только если сеанс не сменился: новый коннект
+                    // мог сбросить ring в нули, пока шла запись в UART.
+                    if (_session == snapSession && _wsClientId == snapWsId) {
+                        ringCommit(_txTail, U2T_TX_RING_SIZE, w);
+                        _txBytes += (uint32_t)w;
+                        if (_session != U2T_SESSION_NONE) { _lastActivityMs = millis(); }
+                    }
+                }
             }
         }
     }
 }
 
 void CLASS_MODULE_UART2TCP::pumpNet() {
-    if (_session == U2T_SESSION_TCP) {
+    bool isTcp = false;
+    {
+        SysLockGuard g;
+        isTcp = (_session == U2T_SESSION_TCP);
+    }
+    if (isTcp) {
         // TCP -> txRing.
         int av = _tcp.available();
         if (av > 0) {
-            size_t space = ringFree(_txHead, _txTail, U2T_TX_RING_SIZE);
+            size_t space = 0;
+            {
+                SysLockGuard g;
+                space = ringFree(_txHead, _txTail, U2T_TX_RING_SIZE);
+            }
             size_t n = (size_t)av;
             if (n > U2T_PUMP_CHUNK) { n = U2T_PUMP_CHUNK; }
             if (n > space) { n = space; }
             if (n > 0) {
                 int got = _tcp.read(_pumpBuf, n);
                 if (got > 0) {
-                    ringWrite(_txRing, U2T_TX_RING_SIZE, _txHead, _txTail, _pumpBuf, (size_t)got);
+                    SysLockGuard g;
+                    size_t w = ringWrite(_txRing, U2T_TX_RING_SIZE, _txHead, _txTail,
+                                         _pumpBuf, (size_t)got);
+                    if (w < (size_t)got) { _dropped += (uint32_t)((size_t)got - w); }
                     _lastActivityMs = millis();
+                }
+            }
+            // Не хватило места в txRing: вычитываем излишек из сокета
+            // и учитываем отброшенные байты.
+            if ((size_t)av > space) {
+                size_t extra = (size_t)av - space;
+                if (extra > U2T_PUMP_CHUNK) { extra = U2T_PUMP_CHUNK; }
+                if (extra > 0) {
+                    int got = _tcp.read(_pumpBuf, extra);
+                    if (got > 0) {
+                        SysLockGuard g;
+                        _dropped += (uint32_t)got;
+                    }
                 }
             }
         }
 
         // rxRing -> TCP: неблокирующий send. WiFiClient::write при неполной
         // отправке ретраит select до 10 с — в главном цикле это недопустимо.
-        size_t n = ringPeek(_rxRing, U2T_RX_RING_SIZE, _rxHead, _rxTail, _pumpBuf, U2T_PUMP_CHUNK);
+        size_t n = 0;
+        {
+            SysLockGuard g;
+            n = ringPeek(_rxRing, U2T_RX_RING_SIZE, _rxHead, _rxTail, _pumpBuf, U2T_PUMP_CHUNK);
+        }
         if (n > 0) {
             int sent = send(_tcp.fd(), _pumpBuf, n, MSG_DONTWAIT);
             if (sent > 0) {
+                SysLockGuard g;
                 ringCommit(_rxTail, U2T_RX_RING_SIZE, (size_t)sent);
             } else if (sent < 0 && errno != EWOULDBLOCK && errno != EAGAIN) {
                 sessionClose(0, "tcp send error");
@@ -350,19 +450,36 @@ void CLASS_MODULE_UART2TCP::pumpNet() {
         }
     }
 
-    if (_session == U2T_SESSION_WS) {
-        AsyncWebSocketClient *c = _ws.client(_wsClientId);
+    // WS -> rxRing -> клиент: проверка сеанса, id и копирование порции
+    // под SysLockGuard; обращение к клиенту и send — вне лока;
+    // сдвиг _rxTail — под локом и только если сеанс/клиент не сменились.
+    uint32_t wsId = 0;
+    size_t wsN = 0;
+    {
+        SysLockGuard g;
+        if (_session == U2T_SESSION_WS) {
+            wsId = _wsClientId;
+            wsN = ringPeek(_rxRing, U2T_RX_RING_SIZE, _rxHead, _rxTail, _pumpBuf, U2T_PUMP_CHUNK);
+        }
+    }
+    if (wsId != 0) {
+        AsyncWebSocketClient *c = _ws.client(wsId);
         if (c == nullptr) {
-            sessionClose(0, "ws gone");
+            bool same = false;
+            {
+                SysLockGuard g;
+                same = (_session == U2T_SESSION_WS && _wsClientId == wsId);
+            }
+            if (same) { sessionClose(0, "ws gone"); }
             return;
         }
         // Очередь WS ограничена (WS_MAX_QUEUED_MESSAGES): при переполнении
         // не потребляем из ring — попробуем на следующем тике.
-        if (c->canSend()) {
-            size_t n = ringPeek(_rxRing, U2T_RX_RING_SIZE, _rxHead, _rxTail, _pumpBuf, U2T_PUMP_CHUNK);
-            if (n > 0) {
-                c->binary(_pumpBuf, n);
-                ringCommit(_rxTail, U2T_RX_RING_SIZE, n);
+        if (wsN > 0 && c->status() == WS_CONNECTED && c->canSend()) {
+            c->binary(_pumpBuf, wsN);
+            SysLockGuard g;
+            if (_session == U2T_SESSION_WS && _wsClientId == wsId) {
+                ringCommit(_rxTail, U2T_RX_RING_SIZE, wsN);
             }
         }
     }
@@ -395,8 +512,12 @@ void CLASS_MODULE_UART2TCP::wsEvent(AsyncWebSocketClient *client, AwsEventType t
                     _wsClientId = client->id();
                     _sessionIp = client->remoteIP();
                     _lastActivityMs = millis();
+                    // Оба буфера и счётчики — с чистого листа.
                     _rxHead = 0; _rxTail = 0;
+                    _txHead = 0; _txTail = 0;
                     _rxBytes = 0; _txBytes = 0;
+                    // Очистку FIFO UART выполнит loop() на Core 1.
+                    _flushUartReq = true;
                     accept = true;
                     id = _wsClientId;
                     ip = _sessionIp;
@@ -426,6 +547,10 @@ void CLASS_MODULE_UART2TCP::wsEvent(AsyncWebSocketClient *client, AwsEventType t
                     _session = U2T_SESSION_NONE;
                     _wsClientId = 0;
                     _sessionIp = IPAddress();
+                    // Счётчики — за активный сеанс; публикацию закрытия
+                    // форсируем, не дожидаясь 500-мс тика.
+                    _rxBytes = 0; _txBytes = 0;
+                    _lastPublishMs = 0;
                     was = true;
                 }
             }
@@ -510,6 +635,24 @@ void CLASS_MODULE_UART2TCP::deferredSaveTask() {
 void CLASS_MODULE_UART2TCP::loop() {
     if (!_begun) { return; }
 
+    // Отложенная очистка FIFO UART (WS открыт из async_tcp): саму
+    // очистку выполняем здесь, на Core 1, до насосов.
+    bool flushUart = false;
+    {
+        SysLockGuard g;
+        if (_flushUartReq) {
+            _flushUartReq = false;
+            flushUart = true;
+        }
+    }
+    if (flushUart && _uartUp) {
+        while (_uart.available() > 0) {
+            int n = _uart.available();
+            if (n > (int)U2T_PUMP_CHUNK) { n = (int)U2T_PUMP_CHUNK; }
+            if (_uart.read(_pumpBuf, (size_t)n) <= 0) { break; }
+        }
+    }
+
     lifecycleStep();
 
     if (_kickReq) {
@@ -521,9 +664,10 @@ void CLASS_MODULE_UART2TCP::loop() {
         tcpAccept();
         pumpUart();
         pumpNet();
-        // Idle-таймаут сеанса (0 = выключен).
+        // Idle-таймаут сеанса (0 = выключен). 64-битное произведение:
+        // clientTimeout до 86400 с не переполняет 32 бита на границе.
         if (_session != U2T_SESSION_NONE && _config.clientTimeout > 0 &&
-            (millis() - _lastActivityMs) >= _config.clientTimeout * 1000UL) {
+            (uint64_t)(millis() - _lastActivityMs) >= (uint64_t)_config.clientTimeout * 1000ULL) {
             sessionClose(U2T_WS_CLOSE_TIMEOUT, "idle timeout");
         }
     }

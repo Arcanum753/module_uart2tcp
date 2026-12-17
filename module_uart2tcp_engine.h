@@ -1,4 +1,4 @@
-#ifndef _MODULE_UART2TCP_ENGINE_h
+#if !defined(_MODULE_UART2TCP_ENGINE_h)
 #define _MODULE_UART2TCP_ENGINE_h
 
 // ============================================================
@@ -19,10 +19,6 @@ public:
     U2tWsGate();
     bool canHandle(AsyncWebServerRequest *request) override;
     void handleRequest(AsyncWebServerRequest *request) override;
-
-private:
-    // 1 — невалидный/просроченный токен (отказ), 0 — пропустить.
-    uint8_t _deny;
 };
 
 #endif // _MODULE_UART2TCP_ENGINE_h
