@@ -20,7 +20,7 @@ RP2040 Pico, ATmega328P), как прошить и настроить ESP32 и �
 
 ## 0. Результаты прогона (2026-11-26)
 
-Стенд: `esp32-uart2tcp` (ESP32-WROOM, в сети — `http://192.168.88.116`, прошивка по COM4)
+Стенд: `esp32-uart2tcp` (ESP32-WROOM, в сети — `http://192.168.1.100`, прошивка по COM4)
 + Raspberry Pi Pico (`rp2040_dirtos`, UART0 GP0/GP1, 115200 8N1, SSD1306 128×32).
 
 | Проверка | Результат |
@@ -263,7 +263,7 @@ src/module_uart2tcp/tools/tcp_test.ps1
 ```
 
 ```powershell
-cd D:\github\avr-fota\src\module_uart2tcp\tools
+cd <EspModular-Core>\src\module_uart2tcp\tools
 powershell -ExecutionPolicy Bypass -File .\tcp_test.ps1 -Text "HELLO"
 ```
 
@@ -273,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File .\tcp_test.ps1 -Text "HELLO"
 ### 8.3. `ncat` (Nmap)
 
 ```
-ncat 192.168.88.123 3333
+ncat 192.168.1.100 3333
 ```
 
 Полноценная raw-консоль: каждый символ уходит сразу, выход — `Ctrl+C`.
@@ -281,19 +281,19 @@ ncat 192.168.88.123 3333
 ### 8.4. Одна строка в PowerShell
 
 ```powershell
-$c=[Net.Sockets.TcpClient]::new("192.168.88.123",3333); $s=$c.GetStream(); $b=[Text.Encoding]::ASCII.GetBytes("HELLO"); $s.Write($b,0,$b.Length); $s.Flush(); Start-Sleep -Milliseconds 500; $c.Close()
+$c=[Net.Sockets.TcpClient]::new("192.168.1.100",3333); $s=$c.GetStream(); $b=[Text.Encoding]::ASCII.GetBytes("HELLO"); $s.Write($b,0,$b.Length); $s.Flush(); Start-Sleep -Milliseconds 500; $c.Close()
 ```
 
 ### 8.5. Python
 
 ```powershell
-python -c "import socket,time;s=socket.create_connection(('192.168.88.123',3333));s.sendall(b'HELLO');time.sleep(0.5);s.close()"
+python -c "import socket,time;s=socket.create_connection(('192.168.1.100',3333));s.sendall(b'HELLO');time.sleep(0.5);s.close()"
 ```
 
 ### 8.6. Только чтение (uptime) 5 секунд — PowerShell
 
 ```powershell
-$c = [System.Net.Sockets.TcpClient]::new("192.168.88.123", 3333)
+$c = [System.Net.Sockets.TcpClient]::new("192.168.1.100", 3333)
 $s = $c.GetStream(); $buf = New-Object byte[] 4096
 $sw = [Diagnostics.Stopwatch]::StartNew()
 while ($sw.Elapsed.TotalSeconds -lt 5) {

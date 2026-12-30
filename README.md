@@ -1,29 +1,37 @@
-# module_uart2tcp — мост UART2 ↔ TCP / WebSocket-терминал
+# module_uart2tcp
 
-Опциональный модуль ядра [EspModular-Core](https://github.com/Arcanum753/EspModular-Core) (только ESP32): прозрачный двунаправленный мост между
-аппаратным UART2 (настраиваемые RX/TX) и одним сетевым клиентом — TCP-сокетом или
-веб-терминалом в браузере. Сеанс эксклюзивен: второй клиент получает `BUSY` (TCP) или
-close-код `4000` (WS).
+Опциональный модуль двунаправленного моста UART2 ↔ TCP/WebSocket с веб-терминалом для [EspModular-Core](https://github.com/Arcanum753/EspModular-Core) (только ESP32).
+/ Optional bidirectional UART2 ↔ TCP/WebSocket bridge with an embedded web terminal for EspModular-Core (ESP32 only).
 
-## Окружения
+## Features
 
-- `esp32-uart2tcp` — чистый мост;
-- `esp32-uart2tcp-isp` — мост + AVR ISP;
-- `esp32-uart2tcp-swd` — мост + STM32 SWD;
-- `esp32-uart2tcp-rpico` — мост + RP2040 SWD;
-- `esp32-uart2tcp-macros` — мост + `module_macros` (наследует `env:esp32_macro`).
+- Transparent binary bridge between hardware UART2 and one network client: TCP socket (default port `3333`) or browser WebSocket terminal (`term.min.js`).
+- Exclusive session: the first client owns the bridge, the second is rejected (`BUSY` for TCP, close code `4000` for WS).
+- Configurable UART format and pins; default RX=GPIO16, TX=GPIO17 (`rxPin`/`txPin`).
+- WebSocket upgrade protected by a one-time token (`/uart2tcp/wstoken`, TTL 10 s).
+- Shared UART0 (GPIO1/3, USB/debug) is untouched; pin validation rejects GPIO1/3, SPI flash pins 6..11 and input-only pins for TX.
+- Session lifecycle follows Wi-Fi state; `applyConfig()` restarts UART/TCP without reboot; global `busy` is respected.
+- Limits: ring buffers 4096 B (UART→net) and 1024 B (net→UART), up to 512 B per direction per `loop()` call.
+- Platforms: ESP32 only (ESP8266 has no independent UART2 with simultaneous RX+TX).
+- Environments: `esp32-uart2tcp`, `esp32-uart2tcp-isp`, `esp32-uart2tcp-swd`, `esp32-uart2tcp-rpico`, `esp32-uart2tcp-macros`.
 
-## Веб-ассеты
+## Resources (`core_state`)
 
-Каталог `web/`:
+Namespace `uart2tcp` (`prio = 50`):
 
-- `uart2tcp.html` — страница модуля (терминал, статус, настройки UART/TCP);
-- `_menu.html` — пункт меню;
-- `config_uart2tcp.json` — конфиг по умолчанию;
-- `term.min.js` — встроенный минималистичный веб-терминал (~4.3 КБ, drop-in вместо
-  `xterm.js` + FitAddon; глобальные `window.Terminal` и `window.FitAddon`).
+| Resource | Type | Description |
+|---|---|---|
+| `uart2tcp.enabled` | BOOL, ro | Bridge enabled in config |
+| `uart2tcp.connected` | BOOL, ro | Active client session |
+| `uart2tcp.session` | ENUM, ro | `none` / `tcp` / `ws` |
+| `uart2tcp.baud` | I32, ro | Current UART baud rate |
+| `uart2tcp.rx_bytes` | I32, ro | Bytes received from UART (current session) |
+| `uart2tcp.tx_bytes` | I32, ro | Bytes sent to UART (current session) |
+| `uart2tcp.dropped` | I32, ro | Bytes dropped on overflow (since boot) |
 
-## Конфигурация
+Function: `uart2tcp.save` (`->`) — deferred save of `/config_uart2tcp.json`. `mode`/`save_mode` are not registered.
+
+## Configuration
 
 `/config_uart2tcp.json`:
 
@@ -32,36 +40,64 @@ close-код `4000` (WS).
  "rxPin":16,"txPin":17,"tcpEnabled":true,"tcpPort":3333,"clientTimeout":300}
 ```
 
-## HTTP API
+| Field | Description |
+|---|---|
+| `enabled` | Bridge enabled (UART/server not started when false) |
+| `baud` | Baud rate, 1..3750000 (UI suggests standard values + Custom) |
+| `dataBits` | 5..8 |
+| `parity` | `0` none / `1` even / `2` odd |
+| `stopBits` | 1..2 |
+| `rxPin`, `txPin` | UART2 GPIO pins (default 16/17; must differ and pass pin validation) |
+| `tcpEnabled` | Start TCP server (when false only the web terminal is available) |
+| `tcpPort` | TCP port 1..65535 (default 3333) |
+| `clientTimeout` | Idle session timeout, seconds (`0` = disabled, max 86400) |
 
-| Метод | URL | Назначение |
+Connection: external TX → GPIO16, external RX ← GPIO17, common GND; use a level shifter for 5 V logic.
+
+## Web & Terminal
+
+Web page: `uart2tcp.html` (`web/_menu.html`) with embedded `term.min.js` terminal, status and UART/TCP settings.
+
+HTTP endpoints:
+
+| Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/uart2tcp/info` | конфиг + статус (CVT) |
-| GET | `/uart2tcp/status` | статус (CVT) |
-| POST | `/uart2tcp/save` | применить и сохранить настройки |
-| POST | `/uart2tcp/kick` | разорвать активный сеанс |
-| GET | `/uart2tcp/wstoken` | одноразовый токен WS-upgrade (TTL 10 с) |
-| GET | `/uart2tcp/ver` | версия модуля |
+| GET | `/uart2tcp/info` | CVT: config + status (form init) |
+| GET | `/uart2tcp/status` | CVT: status only (polled ~1 s) |
+| POST | `/uart2tcp/save` | Apply + save settings (server-side validation) |
+| POST | `/uart2tcp/kick` | Drop the active session |
+| GET | `/uart2tcp/wstoken` | One-time WS-upgrade token (TTL 10 s) |
+| GET | `/uart2tcp/ver` | Module version (no auth) |
+| WS | `/uart2tcp/ws?token=` | WebSocket terminal session |
 
-## Ресурсы шины (`core_state`)
+All routes except `/ver` are protected by `checkAuth`.
 
-`uart2tcp.enabled`, `connected`, `session` (`none`/`tcp`/`ws`), `baud`, `rx_bytes`,
-`tx_bytes`, `dropped` (read-only) и функция `uart2tcp.save` (отложенное сохранение).
+Terminal command `u2t` (`u2t help`):
 
-## Терминал
+| Subcommand | Purpose |
+|---|---|
+| `u2t show` | Config, bridge/session state, client, counters, saved/modified flag |
+| `u2t set <field> <value>` | RAM-only: `baud`, `rxpin`, `txpin`, `databits`, `parity`, `stopbits`, `port`, `timeout`, `enabled`, `tcpenabled` |
+| `u2t apply` | Restart UART/server with current RAM config |
+| `u2t save` | Save `/config_uart2tcp.json` |
+| `u2t kick` | Drop active session |
+| `u2t stop` | Temporarily disable bridge until `u2t start` or reboot |
+| `u2t start` | Re-enable bridge |
+| `u2t help` | Help |
 
-Команда `u2t`: `show`, `set <field> <value>` (только RAM), `apply`, `save`, `kick`,
-`stop`, `start`, `help`.
+`set` does not write to FS or restart UART; `apply` does not save config.
 
-## Структура
+Tooling: `tools/tcp_test.ps1` for TCP checks without PuTTY; see `HIL_TESTING.md` for test stand procedures.
 
-- `module_uart2tcp_types.h` — лимиты, enum сеанса, `strUart2TcpConfig`;
-- `module_uart2tcp.h` / `.cpp` — класс, веб-обработчики, конфиг, версии, ресурсы шины;
-- `module_uart2tcp_engine.h` / `.cpp` — ring-буферы, lifecycle, TCP/WS-сеансы, pump, токен;
-- `module_uart2tcp_terminal.cpp` — терминальная команда `u2t`;
-- `module_uart2tcp.ini` — env и секция `[registry]`;
-- `web/` — страница, меню, конфиг и `term.min.js`;
-- `tools/tcp_test.ps1` — проверка TCP-сессии без PuTTY;
-- `HIL_TESTING.md`, `AGENTS.md` — методика стендов и внутренняя документация.
+## Installation
 
-Подробности по протоколу, ограничениям и тестированию — в `AGENTS.md` и `HIL_TESTING.md`.
+1. Clone this repository into `src/module_uart2tcp` (or run `python python/fetch_modules.py --env esp32-uart2tcp`).
+2. Add `+<module_uart2tcp/>` to the target env `src_filter`.
+3. Add `src/module_uart2tcp/module_uart2tcp.ini` to `extra_configs` in `platformio.ini`.
+4. Build the env; the module is registered via `[registry]`.
+
+```bash
+pio run -e esp32-uart2tcp
+```
+
+See [`AGENTS.md`](AGENTS.md) for protocol, buffer/session rules and limitations.
