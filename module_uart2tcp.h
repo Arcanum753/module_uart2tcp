@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Samuil Germanovich Arkanum (https://t.me/Arcanum7)
 #if !defined(_MODULE_UART2TCP_h)
 #define _MODULE_UART2TCP_h
 
